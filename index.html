@@ -1,0 +1,54 @@
+<!doctype html><html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow,noarchive"><meta name="theme-color" content="#101113">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; frame-src 'self' about:; img-src 'self' data:; font-src data:; manifest-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="FORMA">
+<link rel="apple-touch-icon" href="./icon.png"><link rel="icon" href="./icon.png"><link rel="manifest" href="./app.webmanifest">
+<title>FORMA</title><style>
+*{box-sizing:border-box}body{margin:0;color:#fafafa;background:#101113;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;min-height:100vh;min-height:100dvh;display:grid;place-items:center;color-scheme:dark}main{width:min(90%,375px);padding:36px 0}header{font-weight:1000;font-style:italic;display:flex;align-items:center;gap:8px;font-size:30px;letter-spacing:-1.6px}svg{width:37px}h1{font-size:30px;letter-spacing:-1px;margin:48px 0 24px}label{color:#babac1;font-size:15px;display:block;margin-bottom:8px}input,button{font:inherit;width:100%;border-radius:14px;padding:16px;font-weight:600}input{background:#1b1c21;border:1px solid #44454a;outline-color:coral}button{border:none;background:#ff592b;color:white;cursor:pointer;margin-top:14px}button:disabled{opacity:.64}p{color:#adadb5;line-height:1.55;font-size:14px}#err{color:#ff956f}iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:#101113}body.open{overflow:hidden}#warn{position:fixed;top:10%;background:#922;padding:14px;z-index:10}
+</style></head>
+<body><main><header><svg viewBox="0 0 40 34" fill="#ff592b"><path d="M12 2H40L35 10H9ZM7 14H30L25 22H4ZM3 25H16L11 33H0Z"/></svg>FORMA</header>
+<h1>Мои тренировки</h1><form><label for="pw">Пароль для входа</label><input id="pw" type="password" required autocomplete="current-password" autocapitalize="off" spellcheck="false"><button>Открыть дневник</button></form>
+<p id="err" role="alert"></p><p>Данные хранятся на этом устройстве. Для тренировок с экрана «Домой» добавь сайт в Safari и открой его через иконку до первой записи.</p><p id="cache"></p></main><div hidden id="warn"></div>
+<script>
+const $=q=>document.querySelector(q),form=$('form'),btn=$('button'),pw=$('#pw'),err=$('#err'),offline=$('#cache'),encoder=new TextEncoder(),decoder=new TextDecoder(),storage='forma.lock.v1'
+const binary=b=>Uint8Array.from(atob(b),c=>c.charCodeAt(0))
+const b64=bytes=>{let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s)}
+const aes=(b,op)=>crypto.subtle.importKey('raw',b,'AES-GCM',false,[op])
+const unpack=(key,b)=>crypto.subtle.decrypt({name:'AES-GCM',iv:b.slice(0,12)},key,b.slice(12))
+if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{offline.textContent='Доступно без интернета'}).catch(()=>{offline.textContent='Для открытия может понадобиться интернет'})
+let seq=0,latest=Promise.resolve(),lost=false,hiddenAt=0
+function warn(){lost=true;$('#warn').hidden=false;$('#warn').textContent='Не удалось сохранить данные. Сделай копию в разделе «История → Мои данные».'}
+window.lockForma=async()=>{await latest;if(!lost||confirm('Есть несохранённые данные. Всё равно заблокировать?'))location.reload()}
+form.onsubmit=async ev=>{
+ ev.preventDefault();if(btn.disabled)return
+ btn.disabled=true;err.textContent='';btn.textContent='Открываю…'
+ let problem='Не удалось загрузить дневник. Проверь подключение.'
+ try{
+ const res=await fetch('./data.bin');if(!res.ok)throw Error()
+ const buf=new Uint8Array(await res.arrayBuffer())
+ const base=await crypto.subtle.importKey('raw',encoder.encode(pw.value.trim()),'PBKDF2',false,['deriveBits'])
+ pw.value=''
+ const bits=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',salt:buf.slice(0,16),iterations:650000,hash:'SHA-256'},base,512))
+ problem='Неверный пароль или файл повреждён.'
+ const html=decoder.decode(await unpack(await aes(bits.slice(0,32),'decrypt'),buf.slice(16)))
+ const local=await crypto.subtle.importKey('raw',bits.slice(32),'AES-GCM',false,['encrypt','decrypt'])
+ bits.fill(0)
+ problem='Не удалось открыть сохранённые данные. Проверь доступ к хранилищу. Записи не перезаписаны.'
+ const stored=localStorage.getItem(storage)
+ let plain=stored?decoder.decode(await unpack(local,binary(stored))):null
+ if(plain)JSON.parse(plain)
+ window.formaVault={getItem:()=>plain,setItem:(_,s)=>{
+ const ticket=++seq,iv=crypto.getRandomValues(new Uint8Array(12));plain=s
+ latest=crypto.subtle.encrypt({name:'AES-GCM',iv},local,encoder.encode(s)).then(ct=>{
+ if(ticket!==seq)return
+ const b=new Uint8Array(12+ct.byteLength);b.set(iv);b.set(new Uint8Array(ct),12)
+ localStorage.setItem(storage,b64(b));lost=false;$('#warn').hidden=true
+ }).catch(warn)
+ }}
+ const frame=document.createElement('iframe');frame.title='FORMA';frame.srcdoc=html
+ document.body.className='open';$('main').remove();document.body.append(frame)
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)hiddenAt=Date.now();else if(hiddenAt&&Date.now()-hiddenAt>300000&&!lost)window.lockForma()})
+ }catch{err.textContent=problem;btn.disabled=false;btn.textContent='Открыть дневник';pw.focus()}
+}
+</script></body></html>
